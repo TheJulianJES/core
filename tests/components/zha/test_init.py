@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from datetime import timedelta
+from pathlib import Path
 import typing
 from unittest.mock import AsyncMock, patch
 import zoneinfo
@@ -755,6 +756,84 @@ async def test_setup_retried_when_radio_connected_at_new_path(
 
         assert config_entry.state is ConfigEntryState.LOADED
         assert config_entry.data[CONF_DEVICE][CONF_DEVICE_PATH] == new_path
+
+
+@pytest.mark.parametrize(
+    ("radio_link", "state"),
+    [
+        pytest.param("by-path-link", ConfigEntryState.LOADED, id="link_to_radio"),
+        pytest.param("other-link", ConfigEntryState.SETUP_RETRY, id="link_elsewhere"),
+    ],
+)
+@pytest.mark.usefixtures("force_usb_polling_watcher")
+async def test_setup_retried_when_radio_on_link_connected_again(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_zigpy_connect: ControllerApplication,
+    tmp_path: Path,
+    radio_link: str,
+    state: ConfigEntryState,
+) -> None:
+    """Setup is retried when the port a configured link points to is added.
+
+    A radio without a unique serial number keeps the by-path or custom link it was
+    configured with, while the added port is named by its by-id link and tty node.
+    """
+    (tmp_path / "ttyUSB0").touch()
+    (tmp_path / "ttyUSB1").touch()
+    (tmp_path / "by-path-link").symlink_to(tmp_path / "ttyUSB0")
+    (tmp_path / "other-link").symlink_to(tmp_path / "ttyUSB1")
+
+    config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        config_entry,
+        data={
+            **config_entry.data,
+            CONF_DEVICE: {
+                **config_entry.data[CONF_DEVICE],
+                CONF_DEVICE_PATH: str(tmp_path / radio_link),
+            },
+        },
+    )
+
+    with (
+        patch("homeassistant.components.usb.async_get_usb", return_value=[]),
+        patch_scanned_serial_ports(return_value=[]),
+    ):
+        assert await async_setup_component(hass, "usb", {"usb": {}})
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STARTED)
+        await hass.async_block_till_done()
+
+    radio_connected = False
+
+    async def startup(*args: typing.Any, **kwargs: typing.Any) -> None:
+        if not radio_connected:
+            raise TransientConnectionError
+
+    with patch.object(mock_zigpy_connect, "startup", side_effect=startup):
+        await hass.config_entries.async_setup(config_entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert config_entry.state is ConfigEntryState.SETUP_RETRY
+
+        radio_connected = True
+
+        with patch_scanned_serial_ports(
+            return_value=[
+                USBDevice(
+                    device="/dev/serial/by-id/usb-Silicon_Labs_CP2102_0001-if00-port0",
+                    resolved_device=str(tmp_path / "ttyUSB0"),
+                    vid="10C4",
+                    pid="EA60",
+                    serial_number="0001",
+                    manufacturer="Silicon Labs",
+                    description="CP2102 USB to UART Bridge Controller",
+                )
+            ]
+        ):
+            await async_request_scan(hass)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+        assert config_entry.state is state
 
 
 @pytest.mark.usefixtures("mock_zigpy_connect")

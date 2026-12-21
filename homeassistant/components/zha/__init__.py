@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import os
 from zoneinfo import ZoneInfo
 
 import probatio
@@ -139,6 +140,16 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     async_setup_services(hass)
 
+    async def async_retry_if_link_connected(
+        entry: ConfigEntry, device_path: str, added_ports: set[str]
+    ) -> None:
+        """Retry setup when the port a configured link points to was added."""
+        resolved_path = await hass.async_add_executor_job(os.path.realpath, device_path)
+
+        if resolved_path in added_ports and entry.state is ConfigEntryState.SETUP_RETRY:
+            _LOGGER.debug("Radio at %s is connected again, retrying", device_path)
+            hass.config_entries.async_schedule_reload(entry.entry_id)
+
     @callback
     def async_port_event_callback(
         added: set[USBDevice], removed: set[USBDevice]
@@ -164,6 +175,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             ):
                 _LOGGER.debug("Radio at %s is connected again, retrying", device_path)
                 hass.config_entries.async_schedule_reload(entry.entry_id)
+                continue
+
+            # A radio without a unique serial number keeps the by-path or custom link
+            # it was configured with, which names none of the added ports
+            if "://" not in device_path:
+                entry.async_create_background_task(
+                    hass,
+                    async_retry_if_link_connected(
+                        entry,
+                        device_path,
+                        {device.resolved_device or device.device for device in added},
+                    ),
+                    f"zha retry if link connected {entry.entry_id}",
+                )
 
     async_register_port_event_callback(hass, async_port_event_callback)
 
