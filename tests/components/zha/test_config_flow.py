@@ -5,6 +5,7 @@ from collections.abc import Callable, Coroutine, Generator
 from datetime import timedelta
 from ipaddress import ip_address
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, call, create_autospec, patch
 import uuid
@@ -976,6 +977,66 @@ async def test_discovery_via_usb_same_device_already_setup(hass: HomeAssistant) 
     # Should abort since it's the same device
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "single_instance_allowed"
+
+
+@pytest.mark.parametrize(
+    ("configured_link", "result_type", "reason"),
+    [
+        pytest.param(
+            "by-path-link",
+            FlowResultType.ABORT,
+            "single_instance_allowed",
+            id="by_path_link_here",
+        ),
+        pytest.param(
+            "ttyUSB0", FlowResultType.ABORT, "single_instance_allowed", id="device_node"
+        ),
+        pytest.param("other-link", FlowResultType.FORM, None, id="link_elsewhere"),
+    ],
+)
+async def test_discovery_via_usb_radio_on_link_already_setup(
+    hass: HomeAssistant,
+    tmp_path: Path,
+    configured_link: str,
+    result_type: FlowResultType,
+    reason: str | None,
+) -> None:
+    """A radio configured on a link to its port is not discovered again.
+
+    A radio without a unique serial number keeps the by-path, custom or tty path it was
+    configured with, while USB discovery names it by its by-id link.
+    """
+    (tmp_path / "ttyUSB0").touch()
+    (tmp_path / "ttyUSB1").touch()
+    (tmp_path / "by-id-link").symlink_to(tmp_path / "ttyUSB0")
+    (tmp_path / "by-path-link").symlink_to(tmp_path / "ttyUSB0")
+    (tmp_path / "other-link").symlink_to(tmp_path / "ttyUSB1")
+
+    MockConfigEntry(
+        domain=DOMAIN,
+        data={CONF_DEVICE: {CONF_DEVICE_PATH: str(tmp_path / configured_link)}},
+    ).add_to_hass(hass)
+
+    discovery_info = UsbServiceInfo(
+        device=str(tmp_path / "by-id-link"),
+        pid="EA60",
+        vid="10C4",
+        serial_number="0001",
+        description="zigbee radio",
+        manufacturer="test",
+    )
+
+    with patch(
+        "homeassistant.components.zha.config_flow.usb.get_serial_by_id",
+        side_effect=lambda path: path,
+    ):
+        result = await hass.config_entries.flow.async_init(
+            DOMAIN, context={"source": SOURCE_USB}, data=discovery_info
+        )
+        await hass.async_block_till_done()
+
+    assert result["type"] is result_type
+    assert result.get("reason") == reason
 
 
 MOVED_RADIO_BY_ID = "/dev/serial/by-id/usb-ITEAD_SONOFF_Zigbee_3.0_USB_Dongle_Plus_V2_20231214135603-if00"

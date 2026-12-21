@@ -6,6 +6,7 @@ from contextlib import suppress
 from enum import StrEnum
 import json
 import logging
+import os
 from typing import Any, override
 
 import probatio
@@ -133,6 +134,11 @@ def _format_backup_choice(
     ).lower()
 
     return f"{dt_util.as_local(backup.backup_time).strftime('%c')} ({identifier})"
+
+
+def _is_same_serial_port(path: str, other_path: str) -> bool:
+    """Return whether two local serial port paths point to the same port."""
+    return os.path.realpath(path) == os.path.realpath(other_path)
 
 
 class BaseZhaFlow(ConfigEntryBaseFlow):
@@ -833,8 +839,17 @@ class ZhaConfigFlowHandler(BaseZhaFlow, ConfigFlow, domain=DOMAIN):
                 if path is None:
                     continue
 
-                # Abort discovery if the device path is already configured
-                if path in current_device_paths:
+                # Abort discovery if the device path is already configured. A radio
+                # kept on a by-path or custom link, or on a tty node, is discovered at
+                # its by-id link, so the ports both paths point to are compared too.
+                if path in current_device_paths or (
+                    # A URL names a network or serial proxy port, which no link points to
+                    "://" not in path
+                    and "://" not in self._radio_mgr.device_path
+                    and await self.hass.async_add_executor_job(
+                        _is_same_serial_port, path, self._radio_mgr.device_path
+                    )
+                ):
                     return self.async_abort(
                         reason="single_instance_allowed",
                         translation_domain=HOMEASSISTANT_DOMAIN,
