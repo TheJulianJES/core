@@ -277,6 +277,40 @@ async def test_action(
         assert calls[0].data["ieee"] == ieee_address
 
 
+@pytest.mark.parametrize("action_type", ["squawk", "warn"])
+async def test_siren_action_device_not_in_registry(
+    hass: HomeAssistant, action_type: str
+) -> None:
+    """Test the siren actions fail for a device missing from the device registry."""
+    config = {"device_id": "unknown", "domain": DOMAIN, "type": action_type}
+
+    with pytest.raises(HomeAssistantError, match="ZHA device unknown not found"):
+        await device_action.async_call_action_from_config(hass, config, {}, None)
+
+
+@pytest.mark.parametrize("action_type", ["squawk", "warn"])
+async def test_siren_action_device_unknown_to_zha(
+    hass: HomeAssistant,
+    device_registry: dr.DeviceRegistry,
+    config_entry: MockConfigEntry,
+    setup_zha: Callable[..., Coroutine[None]],
+    action_type: str,
+) -> None:
+    """Test the siren actions fail for a registry device that ZHA doesn't know."""
+    await setup_zha()
+
+    reg_device = device_registry.async_get_or_create(
+        config_entry_id=config_entry.entry_id,
+        identifiers={(DOMAIN, "00:11:22:33:44:55:66:77")},
+    )
+    config = {"device_id": reg_device.id, "domain": DOMAIN, "type": action_type}
+
+    with pytest.raises(
+        HomeAssistantError, match=f"ZHA device {reg_device.id} not found"
+    ):
+        await device_action.async_call_action_from_config(hass, config, {}, None)
+
+
 @pytest.mark.parametrize(
     ("action_type", "extra_config", "cluster_method", "expected_effect"),
     [

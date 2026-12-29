@@ -200,8 +200,10 @@ async def _execute_siren_service(
 ) -> None:
     try:
         zha_device = async_get_zha_device_proxy(hass, config[CONF_DEVICE_ID]).device
-    except KeyError, AttributeError:
-        return
+    except (KeyError, AttributeError) as err:
+        raise HomeAssistantError(
+            f"ZHA device {config[CONF_DEVICE_ID]} not found"
+        ) from err
     await hass.services.async_call(
         DOMAIN,
         SERVICE_NAMES[config[CONF_TYPE]],
